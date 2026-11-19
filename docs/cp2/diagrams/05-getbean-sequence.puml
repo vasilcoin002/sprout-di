@@ -1,0 +1,91 @@
+@startuml 05-getbean-sequence
+' Sprout DI — resolving and creating one bean (getBean / doGetBean)
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+autonumber
+title Sprout DI — getBean(type): resolve, create, inject, proxy
+
+participant Client
+participant SproutApplicationContext as Ctx
+participant CandidateResolver as Resolver
+participant DependencyInjector as Injector
+participant ProxyFactory as Proxy
+participant TextReportGenerator as Report
+
+Client -> Ctx : getBean(WeatherService.class)
+activate Ctx
+Ctx -> Resolver : resolve(type, qualifier = null, definitions)
+activate Resolver
+note right of Resolver
+  1. filter by type (isAssignableFrom)
+  2. qualifier → match by name
+  3. single candidate → it
+  4. exactly one @Primary → it
+  else NoSuchBean / NoUniqueBean
+end note
+Resolver --> Ctx : BeanDefinition def
+deactivate Resolver
+
+Ctx -> Ctx : doGetBean(def)
+activate Ctx
+alt def.scope == SINGLETON and singletonObjects has def.name
+  Ctx --> Client : cached instance
+else create new instance
+  alt currentlyInCreation contains def.name
+    Ctx --> Client : throw CircularDependencyException("a -> b -> a")
+  end
+  Ctx -> Ctx : currentlyInCreation.push(def.name)
+
+  alt def.source == COMPONENT_CLASS
+    Ctx -> Injector : instantiate(def, null)
+  else def.source == CONFIG_BEAN_METHOD
+    Ctx -> Ctx : configInstance = doGetBean(definitions[def.configBeanName])
+    Ctx -> Injector : instantiate(def, configInstance)
+  end
+  activate Injector
+  loop for each constructor / @Bean argument
+    Injector -> Ctx : resolveDependency(point)\n(DependencyResolver callback)
+    Ctx -> Ctx : resolve + doGetBean (recursion)
+    Ctx --> Injector : dependency
+    Injector -> Report : onInjection(CONSTRUCTOR | FACTORY_METHOD)
+  end
+  Injector --> Ctx : raw instance
+  deactivate Injector
+
+  Ctx -> Injector : injectFields(instance, def)
+  activate Injector
+  loop for each @Autowired field
+    Injector -> Ctx : resolveDependency(point)
+    Ctx --> Injector : dependency
+    Injector -> Injector : field.setAccessible(true); field.set(...)
+    Injector -> Report : onInjection(FIELD)
+  end
+  deactivate Injector
+
+  Ctx -> Injector : injectSetters(instance, def)
+  activate Injector
+  loop for each @Autowired setter
+    Injector -> Ctx : resolveDependency(point) per argument
+    Ctx --> Injector : dependencies
+    Injector -> Injector : method.invoke(instance, args)
+    Injector -> Report : onInjection(SETTER)
+  end
+  deactivate Injector
+
+  opt def.hasCachedMethods and cache enabled
+    Ctx -> Proxy : createProxy(instance)
+    activate Proxy
+    Proxy --> Ctx : JDK dynamic proxy (CachedInvocationHandler)
+    deactivate Proxy
+  end
+
+  Ctx -> Report : onBeanCreated(def)
+  Ctx -> Ctx : currentlyInCreation.pop()
+  opt def.scope == SINGLETON
+    Ctx -> Ctx : singletonObjects.put(def.name, bean)
+  end
+  Ctx --> Client : bean (or proxy)
+end
+deactivate Ctx
+deactivate Ctx
+@enduml

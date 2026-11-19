@@ -1,0 +1,40 @@
+@startuml 06-cached-call-sequence
+' Sprout DI — call of a @Cached method through the JDK dynamic proxy
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+autonumber
+title Sprout DI — @Cached method call (Proxy)
+
+participant ClimateController as Caller
+participant "proxy : WeatherService" as Proxy
+participant CachedInvocationHandler as Handler
+participant CacheStatistics as Stats
+participant "target : SlowWeatherService" as Target
+
+Caller -> Proxy : getForecast("Prague")
+activate Proxy
+Proxy -> Handler : invoke(proxy, method, args)
+activate Handler
+Handler -> Handler : cached = findCachedAnnotation(method)
+alt method has no @Cached
+  Handler -> Target : method.invoke(target, args)
+  Target --> Handler : result
+else method has @Cached
+  Handler -> Handler : key = new CacheKey(method, args)\nentry = entries.get(key)
+  alt entry != null and !entry.isExpired(now)
+    Handler -> Stats : recordHit()
+    note right : CACHE HIT — body not executed
+  else no entry or expired
+    Handler -> Stats : recordMiss()
+    Handler -> Target : method.invoke(target, args)
+    activate Target
+    Target --> Handler : result (slow)
+    deactivate Target
+    Handler -> Handler : entries.put(key, new CacheEntry(result, now + resolveTtl(cached)))
+  end
+end
+Handler --> Proxy : result
+deactivate Handler
+Proxy --> Caller : result
+deactivate Proxy
+@enduml

@@ -1,0 +1,189 @@
+@startuml 03-demo-class-diagram
+' Sprout DI — demo application "Smart Greenhouse" (sprout-demo)
+' Shows how the demo uses every framework feature.
+
+!pragma layout smetana
+set separator none
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam shadowing false
+hide empty members
+title Sprout DI — demo application "Smart Greenhouse"
+
+package "org.sproutdi.demo" {
+  class Main {
+    + {static} main(args : String[]) : void
+    - {static} demonstrateScopes(ctx : ApplicationContext) : void
+    - {static} demonstrateCache(ctx : ApplicationContext) : void
+  }
+}
+
+package "org.sproutdi.demo.config" {
+  class GreenhouseConfiguration <<@Configuration>> {
+    + greenhouseSettings() : GreenhouseSettings <<@Bean>>
+    + jsonSettingsLoader() : JsonSettingsLoader <<@Bean>>
+  }
+  class JsonSettingsLoader {
+    - jsonMapper : ObjectMapper
+    + load(path : String) : GreenhouseSettings
+  }
+  class GreenhouseSettings {
+    - greenhouseName : String
+    - city : String
+    - targetTemperature : double
+    - minHumidity : double
+    - simulationCycles : int
+    - weatherLatencyMillis : long
+    + getters/setters
+  }
+}
+
+package "org.sproutdi.demo.sensor" {
+  interface Sensor {
+    + getName() : String
+    + read() : SensorReading
+  }
+  class TemperatureSensor <<@Component("temperatureSensor")>> {
+    - random : Random
+    + getName() : String
+    + read() : SensorReading
+  }
+  class HumiditySensor <<@Component("humiditySensor")>> {
+    - random : Random
+    + getName() : String
+    + read() : SensorReading
+  }
+  class SensorReading <<record>> {
+    + sensorName : String
+    + value : double
+    + timestamp : Instant
+  }
+}
+
+package "org.sproutdi.demo.notification" {
+  interface Notifier {
+    + notify(message : String) : void
+  }
+  class ConsoleNotifier <<@Component>> <<@Primary>> {
+    + notify(message : String) : void
+  }
+  class SmsNotifier <<@Component("smsNotifier")>> {
+    + notify(message : String) : void
+  }
+}
+
+package "org.sproutdi.demo.weather" {
+  interface WeatherService {
+    + getForecast(city : String) : WeatherForecast <<@Cached(ttlMillis = 3000)>>
+  }
+  class SlowWeatherService <<@Component>> {
+    - settings : GreenhouseSettings
+    + SlowWeatherService(settings : GreenhouseSettings) <<@Autowired>>
+    + getForecast(city : String) : WeatherForecast <<@Cached(ttlMillis = 3000)>>
+  }
+  class WeatherForecast <<record>> {
+    + city : String
+    + temperature : double
+    + sunny : boolean
+  }
+}
+
+package "org.sproutdi.demo.control" {
+  class ClimateController <<@Component>> {
+    - temperatureSensor : Sensor
+    - humiditySensor : Sensor
+    - weatherService : WeatherService
+    - settings : GreenhouseSettings
+    - notifier : Notifier <<@Autowired field>>
+    - irrigationSystem : IrrigationSystem
+    + ClimateController(@Qualifier("temperatureSensor") t : Sensor, @Qualifier("humiditySensor") h : Sensor, weather : WeatherService, settings : GreenhouseSettings) <<@Autowired>>
+    + setIrrigationSystem(system : IrrigationSystem) : void <<@Autowired setter>>
+    + runCycle(log : MeasurementLog) : void
+  }
+  class IrrigationSystem <<@Component>> {
+    - active : boolean
+    + start() : void
+    + stop() : void
+    + isActive() : boolean
+  }
+  class EmergencyAlarm <<@Component>> {
+    - notifier : Notifier
+    + EmergencyAlarm(@Qualifier("smsNotifier") notifier : Notifier) <<@Autowired>>
+    + raise(reason : String) : void
+  }
+  class MeasurementLog <<@Component>> <<@Scope(PROTOTYPE)>> {
+    - id : UUID
+    - readings : List<SensorReading>
+    + add(reading : SensorReading) : void
+    + getReadings() : List<SensorReading>
+    + getId() : UUID
+  }
+  class GreenhouseSimulation <<@Component>> {
+    - controller : ClimateController
+    - alarm : EmergencyAlarm
+    - settings : GreenhouseSettings
+    + GreenhouseSimulation(controller, alarm, settings) <<@Autowired>>
+    + run(ctx : ApplicationContext) : void
+  }
+}
+
+package "resources" {
+  class "app-config.json" as appjson <<JSON>>
+  class "sprout-cache-on.yml" as ymlon <<YAML>>
+  class "sprout-cache-off.yml" as ymloff <<YAML>>
+}
+
+package "sprout-core (framework)" as core {
+  interface ApplicationContext
+  class SproutApplicationContext
+  SproutApplicationContext ..|> ApplicationContext
+}
+
+' ---------- relationships ----------
+Main ..> SproutApplicationContext : <<create>> (yaml path)
+Main ..> GreenhouseSimulation : getBean()
+Main ..> ymlon
+Main ..> ymloff
+
+GreenhouseConfiguration ..> JsonSettingsLoader : <<use>>
+GreenhouseConfiguration ..> GreenhouseSettings : <<create>> @Bean
+JsonSettingsLoader ..> appjson : reads
+JsonSettingsLoader ..> GreenhouseSettings : <<create>>
+
+TemperatureSensor ..|> Sensor
+HumiditySensor ..|> Sensor
+Sensor ..> SensorReading : <<create>>
+
+ConsoleNotifier ..|> Notifier
+SmsNotifier ..|> Notifier
+
+SlowWeatherService ..|> WeatherService
+SlowWeatherService --> "1" GreenhouseSettings
+WeatherService ..> WeatherForecast
+
+ClimateController --> "2" Sensor : constructor\n(@Qualifier)
+ClimateController --> "1" WeatherService : constructor\n(cached proxy)
+ClimateController --> "1" Notifier : field\n(@Primary → Console)
+ClimateController --> "1" IrrigationSystem : setter
+ClimateController --> "1" GreenhouseSettings
+ClimateController ..> MeasurementLog : writes
+EmergencyAlarm --> "1" Notifier : constructor\n(@Qualifier → Sms)
+MeasurementLog o-- "0..*" SensorReading
+GreenhouseSimulation --> "1" ClimateController
+GreenhouseSimulation --> "1" EmergencyAlarm
+GreenhouseSimulation ..> MeasurementLog : getBean() per cycle\n(PROTOTYPE)
+GreenhouseSimulation ..> ApplicationContext
+
+legend right
+  Feature coverage:
+  constructor injection — ClimateController, EmergencyAlarm, SlowWeatherService
+  field injection — ClimateController.notifier
+  setter injection — ClimateController.setIrrigationSystem
+  @Qualifier — sensors, EmergencyAlarm
+  @Primary — ConsoleNotifier
+  @Configuration + @Bean — GreenhouseConfiguration (JSON config)
+  SINGLETON — default; PROTOTYPE — MeasurementLog
+  @Cached + TTL — WeatherService.getForecast
+  two YAML configs — cache on / cache off
+endlegend
+@enduml
