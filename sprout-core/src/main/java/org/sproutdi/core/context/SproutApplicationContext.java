@@ -110,22 +110,34 @@ public class SproutApplicationContext implements ApplicationContext {
 
     @Override
     public <T> T getBean(Class<T> type) {
-        return null;
+        return getBean(null, type);
     }
 
     @Override
     public <T> T getBean(String name, Class<T> type) {
-        return null;
+        BeanDefinition def = candidateResolver.resolve(type, name, definitions.values());
+        return type.cast(getOrCreateBean(def));
     }
 
     @Override
     public <T> Map<String, T> getAllBeansOfType(Class<T> type) {
-        return Map.of();
+        Map<String, T> result = new LinkedHashMap<>();
+        for (BeanDefinition def : candidateResolver.findAllByType(type, definitions.values())) {
+            result.put(def.getName(), type.cast(getOrCreateBean(def)));
+        }
+        return result;
     }
 
     @Override
     public void exportReport(Path outputPath) {
+        reportGenerator.exportToFile(outputPath, config, definitions.values());
+    }
 
+    public void exportReport() {
+        if (config.getReport().isEnabled()) {
+            Path path = Path.of(config.getReport().getOutputPath());
+            exportReport(path);
+        }
     }
 
     private SproutConfig resolveConfig(Builder builder) {
