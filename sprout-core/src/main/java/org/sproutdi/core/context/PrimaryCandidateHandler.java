@@ -5,7 +5,7 @@ import org.sproutdi.core.definition.BeanDefinition;
 import java.util.ArrayList;
 import java.util.List;
 
-public class PrimaryCandidateHandler extends CandidateResolutionHandler {
+class PrimaryCandidateHandler extends CandidateResolutionHandler {
     @Override
     BeanDefinition handle(Class<?> requiredType, String qualifier, List<BeanDefinition> candidates) {
         List<BeanDefinition> primaries = new ArrayList<>();
