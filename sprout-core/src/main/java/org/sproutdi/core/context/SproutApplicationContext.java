@@ -6,8 +6,14 @@ import org.sproutdi.core.cache.ProxyFactory;
 import org.sproutdi.core.config.SproutConfig;
 import org.sproutdi.core.config.YamlConfigLoader;
 import org.sproutdi.core.definition.BeanDefinition;
+import org.sproutdi.core.definition.BeanSource;
+import org.sproutdi.core.definition.InjectionPoint;
+import org.sproutdi.core.exception.CircularDependencyException;
+import org.sproutdi.core.exception.NoSuchBeanException;
 import org.sproutdi.core.exception.SproutException;
 import org.sproutdi.core.report.ContainerListener;
+import org.sproutdi.core.report.InjectionEvent;
+import org.sproutdi.core.report.InjectionType;
 import org.sproutdi.core.report.TextReportGenerator;
 import org.sproutdi.core.scanner.PackageScanner;
 import org.sproutdi.core.scope.PrototypeScopeHandler;
@@ -102,26 +108,6 @@ public class SproutApplicationContext implements ApplicationContext {
         return new Builder();
     }
 
-    private SproutConfig resolveConfig(Builder builder) {
-        boolean pathProvided = builder.configPath != null && !builder.configPath.isBlank();
-        if (builder.config == null && !pathProvided) {
-            throw new SproutException("Either config or configPath must be provided");
-        }
-        if (pathProvided) {
-            return new YamlConfigLoader().load(builder.configPath);
-        }
-        return builder.config;
-    }
-
-    private void initializeSingletons() {
-        // TODO: walk through definitions.values() and for each SINGLETON call getOrCreateBean(def)
-//        for (BeanDefinition definition : definitions.values()) {
-//            if (definition.getScope() == ScopeType.SINGLETON) {
-//
-//            }
-//        }
-    }
-
     @Override
     public <T> T getBean(Class<T> type) {
         return null;
@@ -140,5 +126,84 @@ public class SproutApplicationContext implements ApplicationContext {
     @Override
     public void exportReport(Path outputPath) {
 
+    }
+
+    private SproutConfig resolveConfig(Builder builder) {
+        boolean pathProvided = builder.configPath != null && !builder.configPath.isBlank();
+        if (builder.config == null && !pathProvided) {
+            throw new SproutException("Either config or configPath must be provided");
+        }
+        if (pathProvided) {
+            return new YamlConfigLoader().load(builder.configPath);
+        }
+        return builder.config;
+    }
+
+    private void initializeSingletons() {
+        for (BeanDefinition def : definitions.values()) {
+            if (def.getScope() == ScopeType.SINGLETON) {
+                getOrCreateBean(def);
+            }
+        }
+    }
+
+    private Object getOrCreateBean(BeanDefinition def) {
+        ScopeHandler handler = scopeHandlers.get(def.getScope());
+        if (handler == null) {
+            throw new SproutException("No ScopeHandler registered for scope: " + def.getScope());
+        }
+
+        return handler.get(def, () -> createAndConfigureBean(def));
+    }
+
+    private Object createAndConfigureBean(BeanDefinition def) {
+        if (currentlyInCreation.contains(def.getName())) {
+            String message = String.join(" -> ", currentlyInCreation) + " -> " + def.getName();
+            throw new CircularDependencyException(message);
+        }
+
+        currentlyInCreation.add(def.getName());
+        try {
+            InjectionType creationType = def.getSource() == BeanSource.CONFIG_BEAN_METHOD
+                    ? InjectionType.BEAN_METHOD
+                    : InjectionType.CONSTRUCTOR;
+
+            Object instance = dependencyInjector.createInstance(
+                    def,
+                    injectionPoint -> resolveDependency(def.getName(), injectionPoint, creationType),
+                    this::getConfigBeanByName
+            );
+            dependencyInjector.injectFields(instance, def, point -> resolveDependency(def.getName(), point, InjectionType.FIELD));
+            dependencyInjector.injectSetters(instance, def, point -> resolveDependency(def.getName(), point, InjectionType.SETTER));
+
+            if (def.isHasCachedMethods() && config.getCache().isEnabled()) {
+                instance = proxyFactory.createCacheProxy(instance, config.getCache().getDefaultTtlMillis());
+            }
+
+            for (ContainerListener listener : listeners) {
+                listener.onBeanCreated(def);
+            }
+
+            return instance;
+        } finally {
+            currentlyInCreation.remove(def.getName());
+        }
+    }
+
+    private Object resolveDependency(String targetBeanName, InjectionPoint point, InjectionType type) {
+        BeanDefinition depDef = candidateResolver.resolve(point.type(), point.qualifier(), definitions.values());
+        Object dependency = getOrCreateBean(depDef);
+        for (ContainerListener listener : listeners) {
+            listener.onDependencyInjected(new InjectionEvent(targetBeanName, depDef.getName(), type));
+        }
+        return dependency;
+    }
+
+    private Object getConfigBeanByName(String configBeanName) {
+        BeanDefinition configDef = definitions.get(configBeanName);
+        if (configDef == null) {
+            throw new NoSuchBeanException("Configuration bean not found: " + configBeanName);
+        }
+        return getOrCreateBean(configDef);
     }
 }
